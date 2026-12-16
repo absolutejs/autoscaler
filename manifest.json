@@ -1,0 +1,23 @@
+{
+  "contract": 2,
+  "identity": {
+    "name": "@absolutejs/autoscaler",
+    "category": "infrastructure",
+    "tagline": "Choose when to scale application capacity",
+    "description": "Horizontal-scaling policy used by the hosted AbsoluteJS.ai platform and available to any Bun control plane. Evaluates pluggable signals against declarative scaling policy and drives a caller-supplied actuator.",
+    "docsUrl": "https://github.com/absolutejs/autoscaler"
+  },
+  "discovery": {
+    "intents": ["choose when to scale application capacity"],
+    "keywords": ["infrastructure", "autoscaler"]
+  },
+  "integration": {
+    "mode": "code-first",
+    "description": "Import @absolutejs/autoscaler in application code."
+  },
+  "settings": {
+    "type": "object",
+    "properties": {}
+  },
+  "wiring": []
+}

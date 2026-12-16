@@ -5,6 +5,16 @@
 		{
 			"changes": [
 				{
+					"kind": "added",
+					"summary": "Expose a contract 2 package manifest for discovery by developers, agent catalogs and Doctor."
+				}
+			],
+			"date": "2026-12-16",
+			"version": "0.2.4"
+		},
+		{
+			"changes": [
+				{
 					"kind": "changed",
 					"summary": "License: production use depends on good standing under any commercial agreement with the Licensor, and the license gains a termination clause with a 30-day cure period"
 				}

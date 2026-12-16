@@ -1,6 +1,6 @@
 {
   "name": "@absolutejs/autoscaler",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "Horizontal-scaling policy used by the hosted AbsoluteJS.ai platform and available to any Bun control plane. Evaluates pluggable signals against declarative scaling policy and drives a caller-supplied actuator.",
   "repository": {
     "type": "git",
@@ -21,7 +21,13 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js",
       "default": "./dist/index.js"
-    }
+    },
+    "./manifest": {
+      "types": "./manifest.d.mts",
+      "import": "./manifest.mjs",
+      "default": "./manifest.mjs"
+    },
+    "./manifest.json": "./manifest.json"
   },
   "publishConfig": {
     "access": "public"
@@ -30,7 +36,10 @@
     "CHANGELOG.md",
     "README.md",
     "changelog.json",
-    "dist"
+    "dist",
+    "manifest.json",
+    "manifest.mjs",
+    "manifest.d.mts"
   ],
   "scripts": {
     "build": "rm -rf dist && bun build src/index.ts --outdir dist --sourcemap --target=bun && tsc --project tsconfig.build.json",
@@ -54,5 +63,8 @@
     "@types/bun": "1.3.14",
     "prettier": "3.8.3",
     "typescript": "5.9.3"
+  },
+  "absolutejs": {
+    "manifestContract": 2
   }
 }
