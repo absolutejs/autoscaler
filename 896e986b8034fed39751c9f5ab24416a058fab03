@@ -1,0 +1,16 @@
+{
+  "outcome": {
+    "commit": "896e986b8034fed39751c9f5ab24416a058fab03",
+    "package": "@absolutejs/autoscaler",
+    "version": "0.4.0",
+    "workflow": "https://github.com/absolutejs/autoscaler/actions/runs/50885194434",
+    "localCiAndNpmSha256": "07bb7eada3867054a10d59e1400e5e31cb99a718ee581cd8aab9e362517dbc66",
+    "npmIntegrity": "sha512-F7NT3Yv47WNFAyogS2dgrGUBEpV1syJiXZQlzBqW9SeOSv47JAq6XgWiddEI6137O+1bItBS4ewDhDBR1xjzyg==",
+    "integration": {
+      "test": "import {Database} from \"bun:sqlite\";\nimport {createAutoscaler,AutoscalerReviewRequiredError} from \"@absolutejs/autoscaler\";\nimport {createSqliteFleetStore} from \"@absolutejs/autoscaler/sqlite\";\nimport assert from \"node:assert/strict\";\nimport {appendFileSync,readFileSync,existsSync} from \"node:fs\";\nconst path=import.meta.dir+\"/crash.sqlite\";\nconst file=import.meta.dir+\"/accepted\";\nconst member={id:\"pending-one\",state:\"pending\"} as const;\nconst opts=()=>({fleetId:\"restart\",store:createSqliteFleetStore(new Database(path)),maxSignalAgeMs:30000,signals:[],policy:{min:1,max:1,scaleUp:{threshold:1},scaleDown:{threshold:0}},actuator:{list:()=>existsSync(file)?[member]:[],spawn(){appendFileSync(file,\"accepted\\n\");process.exit(38)},drain(){throw Error(\"unexpected\")},terminate(){throw Error(\"unexpected\")}}});\nif(process.argv[2]===\"child\"){\n await createAutoscaler(opts()).step();\n throw Error(\"unexpected return\");\n}\nassert.equal(Bun.spawnSync([process.execPath,import.meta.path,\"child\"]).exitCode,38);\nconst controller=createAutoscaler(opts());\nawait assert.rejects(controller.step(),AutoscalerReviewRequiredError);\nconst state=await controller.state();\nassert.equal(state.pending.phase,\"spawn\");\nassert.equal(state.pending.completed.length,0);\nassert.equal(readFileSync(file,\"utf8\"),\"accepted\\n\");\nawait controller.reconcile({revision:state.revision,operationId:state.pending.id,confirmedSettled:true,reviewer:\"test\",reason:\"child exited, mock accepted\",expectedInstances:[member]});\nassert.equal((await controller.step()).action,\"hold\");\nassert.equal(readFileSync(file,\"utf8\"),\"accepted\\n\");\nconsole.log(\"independent restart after provider acceptance: blocked, reconciled, no duplicate\");\n",
+      "result": "Child exited after simulated provider acceptance. A new SQLite controller blocked further writes until reconciliation. One acceptance."
+    }
+  },
+  "publicKey": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAzkdaYScQ2fFsK7A5D4Nefg2zmoT8VzE1uOS9dsAwbIc=\n-----END PUBLIC KEY-----\n",
+  "signature": "7EdS+WibwzfL6zB+fxYoGoMXj7g0f98eoQpuB7V8UCSFOKoOCbojjDb1H2r4eb9VO9lW3xlRgyYhLysI7c4mAw=="
+}
