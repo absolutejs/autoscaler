@@ -26,6 +26,14 @@
  * defines what "instance" means.
  */
 
+import {
+  autoscalerId,
+  recordAutoscalerFailure,
+  recordAutoscalerSuccess,
+  updateAutoscalerSnapshot,
+  watchAutoscaler,
+} from "./healthLog";
+
 // =============================================================================
 // Audit interface — narrow + optional
 // =============================================================================
@@ -313,6 +321,25 @@ export const createAutoscaler = (options: AutoscalerOptions): Autoscaler => {
   let lastScaleUpAt = -Infinity;
   let lastScaleDownAt = -Infinity;
   let timer: ReturnType<typeof setInterval> | undefined;
+  let stepping = false;
+  const healthId = autoscalerId();
+  updateAutoscalerSnapshot(healthId, {
+    intervalMs,
+    signals: options.signals.length,
+  });
+
+  /* The app's own callbacks: recorded, and their throws passed on as before. */
+  const callHook = (hook: string, run: () => void) => {
+    try {
+      run();
+      recordAutoscalerSuccess("hooks", hook);
+    } catch (error) {
+      recordAutoscalerFailure("hooks", hook, error);
+      throw error;
+    }
+  };
+  const reportError = (error: unknown) =>
+    callHook("onError", () => onError(error));
 
   const countCapacity = (instances: Instance[]): number => {
     let n = 0;
@@ -326,7 +353,9 @@ export const createAutoscaler = (options: AutoscalerOptions): Autoscaler => {
     const readings: Decision["readings"] = [];
     for (const signal of options.signals) {
       try {
-        const reading = await signal.read();
+        const reading = await watchAutoscaler("signals", signal.name, () =>
+          signal.read(),
+        );
         const entry: Decision["readings"][number] = {
           score: reading.score,
           signal: signal.name,
@@ -357,9 +386,14 @@ export const createAutoscaler = (options: AutoscalerOptions): Autoscaler => {
       }));
     const score = combineReadings(combine, usable);
 
-    const instances = await options.actuator.list();
+    const instances = await watchAutoscaler("actuator", "list", () =>
+      options.actuator.list(),
+    );
     const list = Array.isArray(instances) ? instances : await instances;
     const currentCount = countCapacity(list);
+    // Every signal failing says nothing about load. Treating it as zero
+    // pressure scaled the fleet down exactly when it couldn't be seen.
+    const blind = options.signals.length > 0 && usable.length === 0;
 
     let action: Action = "hold";
     let desiredCount = currentCount;
@@ -376,6 +410,8 @@ export const createAutoscaler = (options: AutoscalerOptions): Autoscaler => {
       action = "scale-down";
       desiredCount = policy.max;
       reason = `above max instances (${currentCount} > ${policy.max})`;
+    } else if (blind) {
+      reason = "no signal could be read; holding";
     } else if (score >= policy.scaleUp.threshold) {
       if (at - lastScaleUpAt < scaleUpCooldown) {
         reason = `scale-up cooldown (${Math.round(at - lastScaleUpAt)}ms < ${scaleUpCooldown}ms)`;
@@ -397,6 +433,24 @@ export const createAutoscaler = (options: AutoscalerOptions): Autoscaler => {
         reason = `score ${score.toFixed(3)} <= ${policy.scaleDown.threshold}`;
       }
     }
+
+    const oldest = (state: Instance["state"]) => {
+      const times = list
+        .filter((instance) => instance.state === state)
+        .map((instance) => instance.createdAt)
+        .filter((createdAt) => createdAt !== undefined);
+      return times.length > 0 ? Math.min(...times) : undefined;
+    };
+    updateAutoscalerSnapshot(healthId, {
+      atMaxUnderPressure:
+        !blind &&
+        score >= policy.scaleUp.threshold &&
+        currentCount >= policy.max,
+      evaluatedAt: clock(),
+      oldestDrainingSince: oldest("draining"),
+      oldestPendingSince: oldest("pending"),
+      signalsRead: usable.length,
+    });
 
     return {
       action,
@@ -422,10 +476,11 @@ export const createAutoscaler = (options: AutoscalerOptions): Autoscaler => {
         },
       };
       if (options.actor !== undefined) event.actor = options.actor;
-      await options.audit.append(event);
+      const { audit } = options;
+      await watchAutoscaler("audit", "append", () => audit.append(event));
     } catch (e) {
       metrics.errors += 1;
-      onError(e);
+      reportError(e);
     }
   };
 
@@ -433,10 +488,12 @@ export const createAutoscaler = (options: AutoscalerOptions): Autoscaler => {
     const delta = decision.desiredCount - decision.currentCount;
     for (let i = 0; i < delta; i += 1) {
       try {
-        await options.actuator.spawn();
+        await watchAutoscaler("actuator", "spawn", () =>
+          options.actuator.spawn(),
+        );
       } catch (e) {
         metrics.errors += 1;
-        onError(e);
+        reportError(e);
       }
     }
     lastScaleUpAt = decision.at;
@@ -445,7 +502,9 @@ export const createAutoscaler = (options: AutoscalerOptions): Autoscaler => {
   const applyScaleDown = async (decision: Decision): Promise<void> => {
     const delta = decision.currentCount - decision.desiredCount;
     if (delta <= 0) return;
-    const list = await options.actuator.list();
+    const list = await watchAutoscaler("actuator", "list", () =>
+      options.actuator.list(),
+    );
     const all = Array.isArray(list) ? list : await list;
     // Drain newest-first (LIFO) so warmed instances live longer.
     const candidates = all
@@ -454,11 +513,17 @@ export const createAutoscaler = (options: AutoscalerOptions): Autoscaler => {
       .slice(0, delta);
     for (const instance of candidates) {
       try {
-        await options.actuator.drain(instance.id);
-        await options.actuator.terminate(instance.id);
+        await watchAutoscaler("actuator", "drain", () =>
+          options.actuator.drain(instance.id),
+        );
+        // A drained instance that isn't terminated keeps running (and
+        // costing); `autoscaler_fleet` sees it left draining.
+        await watchAutoscaler("actuator", "terminate", () =>
+          options.actuator.terminate(instance.id),
+        );
       } catch (e) {
         metrics.errors += 1;
-        onError(e);
+        reportError(e);
       }
     }
     lastScaleDownAt = decision.at;
@@ -499,7 +564,9 @@ export const createAutoscaler = (options: AutoscalerOptions): Autoscaler => {
       throw new StaleAutoscalerDecisionError(
         "autoscaler: decision action and capacity disagree",
       );
-    const listed = await options.actuator.list();
+    const listed = await watchAutoscaler("actuator", "list", () =>
+      options.actuator.list(),
+    );
     const liveCount = countCapacity(
       Array.isArray(listed) ? listed : await listed,
     );
@@ -530,7 +597,8 @@ export const createAutoscaler = (options: AutoscalerOptions): Autoscaler => {
     }
 
     await emitAudit(decision);
-    onDecision?.(decision);
+    if (onDecision !== undefined)
+      callHook("onDecision", () => onDecision(decision));
     return decision;
   };
 
@@ -542,11 +610,24 @@ export const createAutoscaler = (options: AutoscalerOptions): Autoscaler => {
 
   const start = (): void => {
     if (timer !== undefined) return;
+    updateAutoscalerSnapshot(healthId, { running: true, startedAt: clock() });
     timer = setInterval(() => {
-      void step().catch((e) => {
-        metrics.errors += 1;
-        onError(e);
-      });
+      // A step still running (a slow spawn) is not doubled: two steps at
+      // once both scaled from the same count.
+      if (stepping) return;
+      stepping = true;
+      void step()
+        .catch((e) => {
+          metrics.errors += 1;
+          try {
+            reportError(e);
+          } catch {
+            /* the hook's throw is recorded; the loop goes on */
+          }
+        })
+        .finally(() => {
+          stepping = false;
+        });
     }, intervalMs);
   };
 
@@ -555,6 +636,7 @@ export const createAutoscaler = (options: AutoscalerOptions): Autoscaler => {
       clearInterval(timer);
       timer = undefined;
     }
+    updateAutoscalerSnapshot(healthId, { running: false });
   };
 
   return {

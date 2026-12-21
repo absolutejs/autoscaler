@@ -114,6 +114,31 @@ full story of why the fleet is where it is. Broker failures are
 isolated; they bump the `metrics().errors` counter but never break
 the loop.
 
+## Health checks
+
+`@absolutejs/autoscaler/health` gives `@absolutejs/health` seven described checks. All are for the team.
+
+```ts
+import { createHealthChecker } from "@absolutejs/health";
+import { createAutoscalerHealthChecks } from "@absolutejs/autoscaler/health";
+
+const checker = createHealthChecker({ checks: createAutoscalerHealthChecks() });
+```
+
+Nothing to wire: every autoscaler in the process records its signal reads, actuator calls and latest view of its fleet.
+
+| Check                 | Fails or warns when                                                                                                             |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `autoscaler_signals`  | A signal can't be read (named in `observed.failing`); fails when none can, and the autoscaler holds.                            |
+| `autoscaler_actuator` | Listing, starting, draining or removing instances fails. A refused token or a reached provider quota fails at once.             |
+| `autoscaler_loop`     | A started autoscaler hasn't evaluated in `stalledIntervals` (3) intervals, usually a hung provider call.                        |
+| `autoscaler_capacity` | Warns when load is over target but the fleet is at `policy.max`.                                                                |
+| `autoscaler_fleet`    | Warns when an instance is pending over `pendingAfterMs` (15 min) or draining over `drainingAfterMs` (30 min), so it still runs. |
+| `autoscaler_audit`    | Warns when the audit trail can't be written.                                                                                    |
+| `autoscaler_hooks`    | Warns when `onDecision` or `onError` throws.                                                                                    |
+
+Options: `windowMs` (15 min), `failAfter` (3), `warnShare`, `stalledIntervals`, `pendingAfterMs`, `drainingAfterMs`, `graceMs` (2 min), `exclude`, `describe` and `group`. `@absolutejs/health` is an optional peer.
+
 ## License
 
 BSL-1.1 with named carveout against hosted autoscaling /
