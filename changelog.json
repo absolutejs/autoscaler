@@ -5,6 +5,25 @@
 		{
 			"changes": [
 				{
+					"detail": "When every signal failed to read, the combined score was 0, which is below the scale-down threshold, so the autoscaler removed instances exactly when it couldn't see load (a metrics backend outage shrank the fleet). It now holds with the reason `no signal could be read; holding`; the `min` and `max` bounds are still enforced. Separately, the `start()` loop no longer begins a step while the previous one is still running, so a slow `spawn` or `list` can't make two steps scale from the same count.",
+					"kind": "fixed",
+					"summary": "Unreadable signals hold the fleet instead of scaling it down, and loop steps no longer overlap"
+				},
+				{
+					"detail": "`@absolutejs/autoscaler/health` exports `createAutoscalerHealthChecks` for `@absolutejs/health`: seven described checks covering load signals that can't be read (per signal, and failing when none can), actuator calls that fail (a refused token or a reached provider quota fails at once), a started loop that stopped evaluating, a fleet at its maximum with load over target, instances pending too long or left draining (still running and costing), audit appends that fail, and the app's `onDecision` and `onError` throwing. Nothing to wire. `@absolutejs/health` is an optional peer.",
+					"kind": "added",
+					"summary": "Health checks for signals, the actuator, the loop and the fleet",
+					"symbols": [
+						"createAutoscalerHealthChecks"
+					]
+				}
+			],
+			"date": "2026-12-21",
+			"version": "0.3.0"
+		},
+		{
+			"changes": [
+				{
 					"kind": "added",
 					"summary": "Expose a contract 2 package manifest for discovery by developers, agent catalogs and Doctor."
 				}
