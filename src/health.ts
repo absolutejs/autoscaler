@@ -17,6 +17,7 @@ import type {
 } from "@absolutejs/health";
 import {
   autoscalerCounts,
+  outstandingCount,
   autoscalerHealthEvents,
   autoscalerSnapshots,
   type AutoscalerFailureKind,
@@ -32,6 +33,7 @@ export {
 export type AutoscalerHealthCheckName =
   | "autoscaler_signals"
   | "autoscaler_actuator"
+  | "autoscaler_outstanding"
   | "autoscaler_loop"
   | "autoscaler_capacity"
   | "autoscaler_fleet"
@@ -246,7 +248,7 @@ export const createAutoscalerHealthChecks = (
     {
       impact: "partial_outage",
       summary:
-        "Load can't be read, so the fleet doesn't grow or shrink with it. With no signal readable at all, the autoscaler holds the fleet as it is. `observed.failing` names the signals.",
+        "Load can't be read, so the fleet doesn't grow or shrink with it. With no signal readable at all, the autoscaler enforces only the configured bounds. `observed.failing` names the signals.",
       title: "Reading load",
     },
     () => {
@@ -261,7 +263,7 @@ export const createAutoscalerHealthChecks = (
       return blind > 0
         ? verdict(
             "fail",
-            `No load signal can be read, so ${plural(blind, "autoscaler holds its fleet", "autoscalers hold their fleets")} as it is`,
+            `No load signal can be read, so ${plural(blind, "autoscaler enforces", "autoscalers enforce")} only capacity bounds`,
             observed,
           )
         : { ...result, observed };
@@ -283,6 +285,23 @@ export const createAutoscalerHealthChecks = (
       }),
   );
 
+  add(
+    "autoscaler_outstanding",
+    {
+      impact: "partial_outage",
+      summary:
+        "A fleet has an outstanding operation. Verify that the writer has stopped and reconcile provider effects before clearing a stranded operation.",
+      title: "Outstanding fleet changes",
+    },
+    () => {
+      const count = outstandingCount();
+      return verdict(
+        count ? "warn" : "pass",
+        count ? "Fleet changes outstanding" : "No outstanding changes observed",
+        { count },
+      );
+    },
+  );
   add(
     "autoscaler_loop",
     {

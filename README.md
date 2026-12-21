@@ -1,122 +1,76 @@
-# `@absolutejs/autoscaler`
+# @absolutejs/autoscaler
 
-> Horizontal-scaling policy used by the hosted AbsoluteJS.ai platform and available to any Bun control plane.
+Scale a fleet using timestamped pressure signals and a host actuator. One fleet can have several controllers sharing the same durable state.
 
-`@absolutejs/autoscaler` owns the **decision** half of an
-autoscaler. The actuator half — actually provisioning a VM,
-draining a pod, killing a process — lives in your control plane
-via an injected `Actuator`, so the substrate stays cloud-agnostic
-and runtime-agnostic.
+## Migrating to 0.4
 
-The same substrate fits:
-
-- a 10-VM fleet across DigitalOcean / Hetzner / Linode
-- a 10000-isolate fleet on one box via `@absolutejs/isolated-jsc`
-- a pod-per-tenant cluster on Kubernetes
-
-The actuator defines what "instance" means.
-
-## Loop
-
-```
-read capacity + signals  →  restore hard min/max bounds first  →
-otherwise compare the combined score to thresholds  →
-if past threshold & cooldown elapsed  →  ask actuator to spawn/drain
-```
-
-## API
+Stop old writers, settle provider requests, discard previously saved decisions and wait out any active cooldowns before enabling the new controller. Give each independently managed pool one stable, unique fleet ID across all processes. Never share a pool between independent stores.
 
 ```ts
+import { Database } from "bun:sqlite";
 import {
   createAutoscaler,
-  createPolicy,
   ratioSignal,
+  type Actuator,
 } from "@absolutejs/autoscaler";
+import { createSqliteFleetStore } from "@absolutejs/autoscaler/sqlite";
 
-const scaler = createAutoscaler({
-  policy: createPolicy({
-    min: 1,
-    max: 20,
-    scaleUp: { threshold: 0.75, cooldownMs: 60_000, step: 1 },
-    scaleDown: { threshold: 0.3, cooldownMs: 300_000, step: 1 },
-  }),
-  signals: [
-    ratioSignal("cpu", 0.8, async () => await meter.cpuUtilization()),
-    ratioSignal("queue", 100, async () => await queue.depth(), {
-      observedKey: "depth",
-    }),
-    ratioSignal("latencyP95", 200, async () => await metrics.p95()),
-  ],
-  combine: "max", // worst pressure wins. or 'avg', or a custom fn
-  actuator: {
-    list: () => fleet.list(),
-    spawn: () => fleet.provision(),
-    drain: (id) => loadBalancer.remove(id),
-    terminate: (id) => fleet.destroy(id),
-  },
-  audit: broker, // optional; emits autoscaler.scale.up etc.
-  intervalMs: 30_000,
-});
+const db = new Database("capacity.sqlite");
+db.run("PRAGMA busy_timeout = 5000");
+const store = createSqliteFleetStore(db);
 
-scaler.start();
-// fires every 30s
-
-const reviewedPlan = await scaler.evaluate();
-await scaler.applyDecision(reviewedPlan, { maxAgeMs: 300_000 });
-// applies that exact plan only while its capacity precondition still holds
-
-const oneShot = await scaler.step();
-// { action: 'scale-up' | 'scale-down' | 'hold', score, currentCount,
-//   desiredCount, reason, readings: [...], at }
+export function controller(
+  actuator: Actuator,
+  readDepth: (
+    signal: AbortSignal,
+  ) => Promise<{ value: number; observedAt: number }>,
+) {
+  return createAutoscaler({
+    fleetId: "acme/east/builders",
+    store,
+    actuator,
+    policyVersion: "depth-v1",
+    policy: {
+      min: 1,
+      max: 12,
+      scaleUp: { threshold: 1, step: 2 },
+      scaleDown: { threshold: 0.3 },
+    },
+    signals: [ratioSignal("depth", 50, readDepth)],
+    maxSignalAgeMs: 30_000,
+    readTimeoutMs: 2_000,
+  });
+}
 ```
 
-## Signals
+- Use the measurement's original Unix millisecond timestamp. Custom readers receive an AbortSignal and return `{ score, observedAt, observed? }`. Use plain JSON metadata suitable for storing with a decision. Reject unavailable metrics instead of inventing zeros.
+- Scores must be finite and nonnegative. Default combination is max. Weighted avg uses readable signals. Custom combiners require a policyVersion. Bump it whenever signal semantics, actuator scope or custom code changes.
+- High pressure can expand on partial evidence. Contraction inside bounds requires every configured signal to be fresh and readable. Empty or unusable signals enforce min and max only. Hard bounds override cooldowns and signal failures. Outstanding operations still block writes. Directional cooldowns default to 60 seconds.
+- Read and actuator timeouts default to 5 and 60 seconds per call. Honor abort. A timed-out reader still running is skipped by that controller. Deadlines cannot interrupt synchronous work or undo provider effects. Supply bounded store calls and synchronize clocks.
 
-A `Signal` is `{ name, read: () => SignalReading | Promise<SignalReading> }`.
+## Planning and execution
 
-A `SignalReading` is `{ score, observed? }`. `score` is normalized:
-`1.0` = "at the scale-up target." Going past 1.0 represents over-
-target pressure.
+Use `step()` for immediate decisions or `start()` for a loop (30 seconds by default). `stop()` prevents new scheduled work and lets claimed operations finish. To approve separately, persist the complete `await scaler.evaluate()` in trusted storage. Call `await scaler.applyDecision(plan, { maxAgeMs: 10000 })` on a controller for the same fleet. Age cannot exceed maxSignalAgeMs. Approval and authorization belong to the host.
 
-The bundled `ratioSignal(name, target, read)` helper builds the
-canonical "observed / target" shape for CPU utilization, memory
-pressure, queue depth, latency, etc.
+Apply reads fresh evidence and rejects a different action, target, victim list, member identity/state/creation time, revision or policy. Replan on StaleAutoscalerDecisionError. A hold also advances the revision. Scale-down selects newest active members first, breaking ties by ID.
 
-A signal that throws is captured as `{ failed: true, error }` in
-the decision readings and excluded from the combined score. The
-loop never breaks because one metric source is offline.
+**Include accepted pending capacity in every list.** Merge provider listings with durable accepted requests by stable ID until visible. Pending and ready count toward capacity. Draining and terminated do not. Return the accepted instance from spawn. Drain must complete before termination. The controller verifies active IDs after each change and stops on disagreement.
 
-## Combine strategies
+## Recovery and storage
 
-- **`'max'`** (default) — worst pressure wins. The safe choice for
-  elasticity: any one over-stressed dimension scales the fleet.
-- **`'avg'`** — weighted mean using each signal's `weight`. Zero-
-  weight signals are ignored.
-- **Custom function** — `(readings) => number` for arbitrary
-  composition (latency-weighted CPU, percentile-of-percentile, …).
+Use a dedicated autocommit connection to a persistent SQLite file on one machine. Across hosts implement FleetStore with strongly consistent reads and an atomic, committed compareAndSet. Start missing rows at revision zero. Reject revision conflicts and never reset revisions. Use createMemoryFleetStore() only for explicit single-process ephemeral use.
 
-## Cooldowns
+A durable intent precedes each mutation. Pass the fleet, operation ID and revision from the mutation context to provider fencing or deduplication where possible. Each phase has a separate revision. On AutoscalerReviewRequiredError, inspect `await scaler.state()` for pending phase, victim, acknowledged IDs and revision. A pending row may still have an active writer. Time alone never releases it.
 
-`scaleUp` and `scaleDown` have **independent** cooldown timers — a
-fleet that just scaled up can still scale down moments later if the
-load drops. Default `cooldownMs` is 60 seconds.
+1. Fence or stop the old writer, including any in-flight requests. Independently verify outcomes and settle outstanding provider work. Check authoritative state after any database error.
+2. Have an authorized reviewer record the observed instances, reason, revision and operation ID. Never automate confirmation from a timeout.
+3. Call `await scaler.reconcile({ operationId, revision, reviewer, reason, confirmedSettled: true, expectedInstances })`. This compares a fresh listing and commits the review and cooldown against the same revision. Replan afterward.
 
-## Audit trail
-
-When an `audit` broker is supplied, every applied decision emits:
-
-- `autoscaler.scale.up` — with `{ score, currentCount, desiredCount, reason }`
-- `autoscaler.scale.down`
-- `autoscaler.hold`
-
-All three are emitted (even `hold`) so the audit trail tells the
-full story of why the fleet is where it is. Broker failures are
-isolated; they bump the `metrics().errors` counter but never break
-the loop.
+The store retains the most recent review. Archive audit events separately for history. Audit and hooks are best effort. Counters from metrics() are process-local.
 
 ## Health checks
 
-`@absolutejs/autoscaler/health` gives `@absolutejs/health` seven described checks. All are for the team.
+`@absolutejs/autoscaler/health` gives `@absolutejs/health` eight described checks. All are for the team.
 
 ```ts
 import { createHealthChecker } from "@absolutejs/health";
@@ -127,15 +81,16 @@ const checker = createHealthChecker({ checks: createAutoscalerHealthChecks() });
 
 Nothing to wire: every autoscaler in the process records its signal reads, actuator calls and latest view of its fleet.
 
-| Check                 | Fails or warns when                                                                                                             |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `autoscaler_signals`  | A signal can't be read (named in `observed.failing`); fails when none can, and the autoscaler holds.                            |
-| `autoscaler_actuator` | Listing, starting, draining or removing instances fails. A refused token or a reached provider quota fails at once.             |
-| `autoscaler_loop`     | A started autoscaler hasn't evaluated in `stalledIntervals` (3) intervals, usually a hung provider call.                        |
-| `autoscaler_capacity` | Warns when load is over target but the fleet is at `policy.max`.                                                                |
-| `autoscaler_fleet`    | Warns when an instance is pending over `pendingAfterMs` (15 min) or draining over `drainingAfterMs` (30 min), so it still runs. |
-| `autoscaler_audit`    | Warns when the audit trail can't be written.                                                                                    |
-| `autoscaler_hooks`    | Warns when `onDecision` or `onError` throws.                                                                                    |
+| Check                    | Fails or warns when                                                                                                             |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------- |
+| `autoscaler_signals`     | A signal can't be read (named in `observed.failing`); fails when none can, and only hard bounds apply.                          |
+| `autoscaler_outstanding` | Warns when this process has observed an outstanding operation. Read state on restart and after external review.                 |
+| `autoscaler_actuator`    | Listing, starting, draining or removing instances fails. A refused token or a reached provider quota fails at once.             |
+| `autoscaler_loop`        | A started autoscaler hasn't evaluated in `stalledIntervals` (3) intervals, usually a hung provider call.                        |
+| `autoscaler_capacity`    | Warns when load is over target but the fleet is at `policy.max`.                                                                |
+| `autoscaler_fleet`       | Warns when an instance is pending over `pendingAfterMs` (15 min) or draining over `drainingAfterMs` (30 min), so it still runs. |
+| `autoscaler_audit`       | Warns when the audit trail can't be written.                                                                                    |
+| `autoscaler_hooks`       | Warns when `onDecision` or `onError` throws.                                                                                    |
 
 Options: `windowMs` (15 min), `failAfter` (3), `warnShare`, `stalledIntervals`, `pendingAfterMs`, `drainingAfterMs`, `graceMs` (2 min), `exclude`, `describe` and `group`. `@absolutejs/health` is an optional peer.
 

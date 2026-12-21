@@ -8,12 +8,22 @@
     "docsUrl": "https://github.com/absolutejs/autoscaler"
   },
   "discovery": {
-    "intents": ["choose when to scale application capacity"],
-    "keywords": ["infrastructure", "autoscaler"]
+    "intents": [
+      "choose when to scale application capacity",
+      "validate a saved scaling plan before applying it",
+      "reconcile an uncertain fleet change after restart"
+    ],
+    "keywords": [
+      "infrastructure",
+      "autoscaler",
+      "capacity",
+      "cooldown",
+      "sqlite"
+    ]
   },
   "integration": {
     "mode": "code-first",
-    "description": "Import @absolutejs/autoscaler in application code."
+    "description": "Configure createAutoscaler with fleetId, store, maxSignalAgeMs and timestamped signals. Use createSqliteFleetStore from @absolutejs/autoscaler/sqlite for a shared local database."
   },
   "settings": {
     "type": "object",

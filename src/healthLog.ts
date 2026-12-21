@@ -286,4 +286,17 @@ export const clearAutoscalerHealthLog = () => {
   log.lastSuccess.clear();
   log.series.clear();
   log.snapshots.clear();
+  outstanding.clear();
 };
+
+const reviewKey = Symbol.for("@absolutejs/autoscaler/outstanding");
+const outstanding: Set<string> =
+  Reflect.get(globalThis, reviewKey) ?? new Set<string>();
+Reflect.set(globalThis, reviewKey, outstanding);
+export function trackOutstanding(fleet: string, pending: boolean) {
+  if (pending) {
+    outstanding.add(fleet);
+    capped(outstanding);
+  } else outstanding.delete(fleet);
+}
+export const outstandingCount = () => outstanding.size;

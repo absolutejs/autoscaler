@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   createAutoscaler,
+  createMemoryFleetStore,
   createPolicy,
   ratioSignal,
   StaleAutoscalerDecisionError,
@@ -91,10 +92,15 @@ const makeActuator = (
   } as ReturnType<typeof makeActuator>;
 };
 
-const constSignal = (name: string, score: number, weight?: number): Signal => {
+const constSignal = (
+  name: string,
+  score: number,
+  weight?: number,
+  clock = Date.now,
+): Signal => {
   const s: Signal = {
     name,
-    read: () => ({ observed: { value: score }, score }),
+    read: () => ({ observedAt: clock(), observed: { value: score }, score }),
   };
   if (weight !== undefined) s.weight = weight;
   return s;
@@ -166,27 +172,39 @@ describe("createPolicy", () => {
 
 describe("ratioSignal", () => {
   test("score = observed / target", async () => {
-    const sig = ratioSignal("cpu", 0.8, () => 0.4);
-    const r = await sig.read();
+    const sig = ratioSignal("cpu", 0.8, () => ({
+      value: 0.4,
+      observedAt: Date.now(),
+    }));
+    const r = await sig.read(new AbortController().signal);
     expect(r.score).toBeCloseTo(0.5);
     expect(r.observed?.cpu).toBe(0.4);
     expect(r.observed?.target).toBe(0.8);
   });
 
-  test("target = 0 → score = 0 (no divide-by-zero)", async () => {
-    const sig = ratioSignal("zero", 0, () => 99);
-    const r = await sig.read();
-    expect(r.score).toBe(0);
+  test("rejects a zero target", () => {
+    expect(() =>
+      ratioSignal("zero", 0, () => ({ value: 99, observedAt: 0 })),
+    ).toThrow();
   });
-
   test("custom observedKey", async () => {
-    const sig = ratioSignal("q", 100, () => 50, { observedKey: "queueDepth" });
-    const r = await sig.read();
+    const sig = ratioSignal(
+      "q",
+      100,
+      () => ({ value: 50, observedAt: Date.now() }),
+      { observedKey: "queueDepth" },
+    );
+    const r = await sig.read(new AbortController().signal);
     expect(r.observed?.queueDepth).toBe(50);
   });
 
   test("weight propagates", async () => {
-    const sig = ratioSignal("cpu", 1, () => 0.5, { weight: 2 });
+    const sig = ratioSignal(
+      "cpu",
+      1,
+      () => ({ value: 0.5, observedAt: Date.now() }),
+      { weight: 2 },
+    );
     expect(sig.weight).toBe(2);
   });
 });
@@ -201,6 +219,10 @@ describe("evaluate", () => {
       { createdAt: 1, id: "i-1", state: "ready" },
     ]);
     const scaler = createAutoscaler({
+      fleetId: "test",
+      store: createMemoryFleetStore(),
+      maxSignalAgeMs: 60000,
+      policyVersion: "test",
       actuator,
       policy: createPolicy({
         max: 5,
@@ -224,6 +246,10 @@ describe("evaluate", () => {
       { createdAt: 3, id: "i-3", state: "ready" },
     ]);
     const scaler = createAutoscaler({
+      fleetId: "test",
+      store: createMemoryFleetStore(),
+      maxSignalAgeMs: 60000,
+      policyVersion: "test",
       actuator,
       policy: createPolicy({
         max: 5,
@@ -243,6 +269,10 @@ describe("evaluate", () => {
       { createdAt: 1, id: "i-1", state: "ready" },
     ]);
     const scaler = createAutoscaler({
+      fleetId: "test",
+      store: createMemoryFleetStore(),
+      maxSignalAgeMs: 60000,
+      policyVersion: "test",
       actuator,
       policy: createPolicy({
         max: 5,
@@ -262,6 +292,10 @@ describe("evaluate", () => {
       { createdAt: 1, id: "i-1", state: "ready" },
     ]);
     const scaler = createAutoscaler({
+      fleetId: "test",
+      store: createMemoryFleetStore(),
+      maxSignalAgeMs: 60000,
+      policyVersion: "test",
       actuator,
       policy: createPolicy({
         max: 5,
@@ -287,6 +321,10 @@ describe("evaluate", () => {
       { createdAt: 3, id: "i-3", state: "ready" },
     ]);
     const scaler = createAutoscaler({
+      fleetId: "test",
+      store: createMemoryFleetStore(),
+      maxSignalAgeMs: 60000,
+      policyVersion: "test",
       actuator,
       policy: createPolicy({
         max: 2,
@@ -311,6 +349,10 @@ describe("evaluate", () => {
       { createdAt: 2, id: "i-2", state: "ready" },
     ]);
     const scaler = createAutoscaler({
+      fleetId: "test",
+      store: createMemoryFleetStore(),
+      maxSignalAgeMs: 60000,
+      policyVersion: "test",
       actuator,
       policy: createPolicy({
         max: 2,
@@ -330,6 +372,10 @@ describe("evaluate", () => {
       { createdAt: 1, id: "i-1", state: "ready" },
     ]);
     const scaler = createAutoscaler({
+      fleetId: "test",
+      store: createMemoryFleetStore(),
+      maxSignalAgeMs: 60000,
+      policyVersion: "test",
       actuator,
       policy: createPolicy({
         max: 5,
@@ -351,6 +397,10 @@ describe("evaluate", () => {
       { createdAt: 3, id: "i-3", state: "terminated" },
     ]);
     const scaler = createAutoscaler({
+      fleetId: "test",
+      store: createMemoryFleetStore(),
+      maxSignalAgeMs: 60000,
+      policyVersion: "test",
       actuator,
       policy: createPolicy({
         max: 2,
@@ -370,6 +420,10 @@ describe("evaluate", () => {
       { createdAt: 1, id: "i-1", state: "ready" },
     ]);
     const scaler = createAutoscaler({
+      fleetId: "test",
+      store: createMemoryFleetStore(),
+      maxSignalAgeMs: 60000,
+      policyVersion: "test",
       actuator,
       combine: "max",
       policy: createPolicy({
@@ -392,14 +446,18 @@ describe("evaluate", () => {
     expect(d.action).toBe("scale-up");
     const failed = d.readings.find((r) => r.signal === "broken");
     expect(failed?.failed).toBe(true);
-    expect(failed?.error).toBe("signal-dead");
+    expect(failed?.error).toBe("Signal unavailable");
   });
 
-  test("no signals → score 0 → no action (hold at min)", async () => {
+  test("no signals → unavailable score → no action (hold at min)", async () => {
     const { actuator } = makeActuator([
       { createdAt: 1, id: "i-1", state: "ready" },
     ]);
     const scaler = createAutoscaler({
+      fleetId: "test",
+      store: createMemoryFleetStore(),
+      maxSignalAgeMs: 60000,
+      policyVersion: "test",
       actuator,
       policy: createPolicy({
         max: 5,
@@ -410,7 +468,7 @@ describe("evaluate", () => {
       signals: [],
     });
     const d = await scaler.evaluate();
-    expect(d.score).toBe(0);
+    expect(d.score).toBeNull();
     expect(d.action).toBe("hold");
   });
 });
@@ -432,6 +490,10 @@ describe("combine strategies", () => {
 
   test("'max' picks the worst pressure", async () => {
     const scaler = createAutoscaler({
+      fleetId: "test",
+      store: createMemoryFleetStore(),
+      maxSignalAgeMs: 60000,
+      policyVersion: "test",
       actuator,
       combine: "max",
       policy,
@@ -444,6 +506,10 @@ describe("combine strategies", () => {
 
   test("'avg' weights by signal.weight", async () => {
     const scaler = createAutoscaler({
+      fleetId: "test",
+      store: createMemoryFleetStore(),
+      maxSignalAgeMs: 60000,
+      policyVersion: "test",
       actuator,
       combine: "avg",
       policy,
@@ -457,6 +523,10 @@ describe("combine strategies", () => {
 
   test("'avg' with zero weights ignores those signals", async () => {
     const scaler = createAutoscaler({
+      fleetId: "test",
+      store: createMemoryFleetStore(),
+      maxSignalAgeMs: 60000,
+      policyVersion: "test",
       actuator,
       combine: "avg",
       policy,
@@ -469,6 +539,10 @@ describe("combine strategies", () => {
 
   test("custom combine function wins", async () => {
     const scaler = createAutoscaler({
+      fleetId: "test",
+      store: createMemoryFleetStore(),
+      maxSignalAgeMs: 60000,
+      policyVersion: "test",
       actuator,
       combine: () => 0.999, // ignore everything
       policy,
@@ -488,6 +562,10 @@ describe("step", () => {
   test("scale-up calls actuator.spawn `delta` times", async () => {
     const wrapped = makeActuator([{ createdAt: 1, id: "i-1", state: "ready" }]);
     const scaler = createAutoscaler({
+      fleetId: "test",
+      store: createMemoryFleetStore(),
+      maxSignalAgeMs: 60000,
+      policyVersion: "test",
       actuator: wrapped.actuator,
       policy: createPolicy({
         max: 5,
@@ -505,6 +583,10 @@ describe("step", () => {
   test("scale-up clamps spawn count to max", async () => {
     const wrapped = makeActuator([{ createdAt: 1, id: "i-1", state: "ready" }]);
     const scaler = createAutoscaler({
+      fleetId: "test",
+      store: createMemoryFleetStore(),
+      maxSignalAgeMs: 60000,
+      policyVersion: "test",
       actuator: wrapped.actuator,
       policy: createPolicy({
         max: 2,
@@ -526,6 +608,10 @@ describe("step", () => {
       { createdAt: 3, id: "new", state: "ready" },
     ]);
     const scaler = createAutoscaler({
+      fleetId: "test",
+      store: createMemoryFleetStore(),
+      maxSignalAgeMs: 60000,
+      policyVersion: "test",
       actuator: wrapped.actuator,
       policy: createPolicy({
         max: 5,
@@ -542,7 +628,7 @@ describe("step", () => {
     expect(wrapped.instances.map((i) => i.id)).toEqual(["old"]);
   });
 
-  test("spawn failures are captured but loop continues", async () => {
+  test("spawn failures stop the batch", async () => {
     const errors: unknown[] = [];
     const failingActuator: Actuator = {
       drain: () => {},
@@ -553,6 +639,10 @@ describe("step", () => {
       terminate: () => {},
     };
     const scaler = createAutoscaler({
+      fleetId: "test",
+      store: createMemoryFleetStore(),
+      maxSignalAgeMs: 60000,
+      policyVersion: "test",
       actuator: failingActuator,
       onError: (e) => errors.push(e),
       policy: createPolicy({
@@ -563,18 +653,21 @@ describe("step", () => {
       }),
       signals: [constSignal("hot", 0.95)],
     });
-    const decision = await scaler.step();
-    expect(decision.action).toBe("scale-up");
+    await expect(scaler.step()).rejects.toThrow("reconcile");
     expect(errors).toHaveLength(1);
     expect(scaler.metrics().errors).toBe(1);
   });
 });
 
 describe("applyDecision", () => {
-  test("applies the exact evaluated plan without reading signals again", async () => {
+  test("rejects a saved plan if fresh signals disagree", async () => {
     let reads = 0;
     const wrapped = makeActuator([{ createdAt: 1, id: "i-1", state: "ready" }]);
     const scaler = createAutoscaler({
+      fleetId: "test",
+      store: createMemoryFleetStore(),
+      maxSignalAgeMs: 60000,
+      policyVersion: "test",
       actuator: wrapped.actuator,
       policy: createPolicy({
         max: 3,
@@ -588,22 +681,27 @@ describe("applyDecision", () => {
           read: () => {
             reads += 1;
 
-            return { score: reads === 1 ? 0.9 : 0.1 };
+            return { observedAt: Date.now(), score: reads === 1 ? 0.9 : 0.1 };
           },
         },
       ],
     });
     const plan = await scaler.evaluate();
 
-    await scaler.applyDecision(plan);
-
-    expect(reads).toBe(1);
-    expect(wrapped.spawns).toBe(1);
+    await expect(scaler.applyDecision(plan)).rejects.toBeInstanceOf(
+      StaleAutoscalerDecisionError,
+    );
+    expect(reads).toBe(2);
+    expect(wrapped.spawns).toBe(0);
   });
 
   test("rejects a plan after live capacity changes", async () => {
     const wrapped = makeActuator([{ createdAt: 1, id: "i-1", state: "ready" }]);
     const scaler = createAutoscaler({
+      fleetId: "test",
+      store: createMemoryFleetStore(),
+      maxSignalAgeMs: 60000,
+      policyVersion: "test",
       actuator: wrapped.actuator,
       policy: createPolicy({
         max: 3,
@@ -626,6 +724,10 @@ describe("applyDecision", () => {
     let now = 1_000;
     const wrapped = makeActuator([{ createdAt: 1, id: "i-1", state: "ready" }]);
     const scaler = createAutoscaler({
+      fleetId: "test",
+      store: createMemoryFleetStore(),
+      maxSignalAgeMs: 60000,
+      policyVersion: "test",
       actuator: wrapped.actuator,
       clock: () => now,
       policy: createPolicy({
@@ -634,7 +736,7 @@ describe("applyDecision", () => {
         scaleDown: { threshold: 0.3 },
         scaleUp: { threshold: 0.7 },
       }),
-      signals: [constSignal("hot", 0.9)],
+      signals: [constSignal("hot", 0.9, undefined, () => now)],
     });
     const plan = await scaler.evaluate();
     now += 101;
@@ -654,6 +756,10 @@ describe("cooldowns", () => {
     let now = 1_000_000;
     const wrapped = makeActuator([{ createdAt: 1, id: "i-1", state: "ready" }]);
     const scaler = createAutoscaler({
+      fleetId: "test",
+      store: createMemoryFleetStore(),
+      maxSignalAgeMs: 60000,
+      policyVersion: "test",
       actuator: wrapped.actuator,
       clock: () => now,
       policy: createPolicy({
@@ -662,7 +768,7 @@ describe("cooldowns", () => {
         scaleDown: { threshold: 0.3 },
         scaleUp: { cooldownMs: 30_000, threshold: 0.7 },
       }),
-      signals: [constSignal("hot", 0.95)],
+      signals: [constSignal("hot", 0.95, undefined, () => now)],
     });
     const a = await scaler.step();
     expect(a.action).toBe("scale-up");
@@ -683,6 +789,10 @@ describe("cooldowns", () => {
       { createdAt: 3, id: "c", state: "ready" },
     ]);
     const scaler = createAutoscaler({
+      fleetId: "test",
+      store: createMemoryFleetStore(),
+      maxSignalAgeMs: 60000,
+      policyVersion: "test",
       actuator: wrapped.actuator,
       clock: () => now,
       policy: createPolicy({
@@ -691,7 +801,7 @@ describe("cooldowns", () => {
         scaleDown: { cooldownMs: 60_000, threshold: 0.3 },
         scaleUp: { threshold: 0.7 },
       }),
-      signals: [constSignal("cold", 0.05)],
+      signals: [constSignal("cold", 0.05, undefined, () => now)],
     });
     await scaler.step();
     now += 1_000;
@@ -705,6 +815,10 @@ describe("cooldowns", () => {
     const wrapped = makeActuator([{ createdAt: 1, id: "i-1", state: "ready" }]);
     let score = 0.95;
     const scaler = createAutoscaler({
+      fleetId: "test",
+      store: createMemoryFleetStore(),
+      maxSignalAgeMs: 60000,
+      policyVersion: "test",
       actuator: wrapped.actuator,
       clock: () => now,
       policy: createPolicy({
@@ -713,7 +827,7 @@ describe("cooldowns", () => {
         scaleDown: { cooldownMs: 60_000, threshold: 0.3 },
         scaleUp: { cooldownMs: 60_000, threshold: 0.7 },
       }),
-      signals: [{ name: "s", read: () => ({ score }) }],
+      signals: [{ name: "s", read: () => ({ observedAt: now, score }) }],
     });
     await scaler.step(); // scale-up
     // flip the load and scale-down should fire immediately (separate timer)
@@ -739,6 +853,10 @@ describe("audit + metrics", () => {
     ]);
     const { audit, events } = makeAudit();
     const scaler = createAutoscaler({
+      fleetId: "test",
+      store: createMemoryFleetStore(),
+      maxSignalAgeMs: 60000,
+      policyVersion: "test",
       actor: "cluster-1",
       actuator,
       audit,
@@ -763,6 +881,10 @@ describe("audit + metrics", () => {
     ]);
     const { audit, events } = makeAudit();
     const scaler = createAutoscaler({
+      fleetId: "test",
+      store: createMemoryFleetStore(),
+      maxSignalAgeMs: 60000,
+      policyVersion: "test",
       actuator,
       audit,
       policy: createPolicy({
@@ -783,6 +905,10 @@ describe("audit + metrics", () => {
     ]);
     const errors: unknown[] = [];
     const scaler = createAutoscaler({
+      fleetId: "test",
+      store: createMemoryFleetStore(),
+      maxSignalAgeMs: 60000,
+      policyVersion: "test",
       actuator,
       audit: {
         append: () => {
@@ -810,21 +936,19 @@ describe("audit + metrics", () => {
     ]);
     let score = 0.95;
     const scaler = createAutoscaler({
+      fleetId: "test",
+      store: createMemoryFleetStore(),
+      maxSignalAgeMs: 60000,
+      policyVersion: "test",
       actuator: wrapped.actuator,
-      clock: (() => {
-        let n = 1_000_000;
-        return () => {
-          n += 120_000;
-          return n;
-        };
-      })(),
+
       policy: createPolicy({
         max: 5,
         min: 1,
         scaleDown: { cooldownMs: 30_000, threshold: 0.3 },
         scaleUp: { cooldownMs: 30_000, threshold: 0.7 },
       }),
-      signals: [{ name: "s", read: () => ({ score }) }],
+      signals: [{ name: "s", read: () => ({ observedAt: Date.now(), score }) }],
     });
     await scaler.step();
     score = 0.05;
@@ -844,6 +968,10 @@ describe("audit + metrics", () => {
       { createdAt: 1, id: "i-1", state: "ready" },
     ]);
     const scaler = createAutoscaler({
+      fleetId: "test",
+      store: createMemoryFleetStore(),
+      maxSignalAgeMs: 60000,
+      policyVersion: "test",
       actuator,
       onDecision: (d) => seen.push(d.action),
       policy: createPolicy({
@@ -867,6 +995,10 @@ describe("lifecycle", () => {
   test("start sets running, stop clears it", () => {
     const { actuator } = makeActuator();
     const scaler = createAutoscaler({
+      fleetId: "test",
+      store: createMemoryFleetStore(),
+      maxSignalAgeMs: 60000,
+      policyVersion: "test",
       actuator,
       intervalMs: 1_000_000, // long — we'll never tick
       policy: createPolicy({

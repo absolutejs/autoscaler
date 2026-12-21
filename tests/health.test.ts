@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
   createAutoscaler,
+  createMemoryFleetStore,
   type Actuator,
   type AutoscalerOptions,
   type Instance,
@@ -49,6 +50,10 @@ const ready = (count: number): Instance[] =>
 
 const scaler = (options: Partial<AutoscalerOptions> = {}) =>
   createAutoscaler({
+    fleetId: "test",
+    store: createMemoryFleetStore(),
+    maxSignalAgeMs: 60000,
+    policyVersion: "test",
     actuator: fleet(ready(2)).actuator,
     onError: () => {},
     policy: {
@@ -57,7 +62,9 @@ const scaler = (options: Partial<AutoscalerOptions> = {}) =>
       scaleDown: { cooldownMs: 0, threshold: 0.3 },
       scaleUp: { cooldownMs: 0, threshold: 0.8 },
     },
-    signals: [{ name: "cpu", read: () => ({ score: 0.5 }) }],
+    signals: [
+      { name: "cpu", read: () => ({ observedAt: Date.now(), score: 0.5 }) },
+    ],
     ...options,
   });
 
@@ -75,7 +82,7 @@ const run = async (
 describe("autoscaler health", () => {
   test("quiet is never broken: with no autoscaler, every check passes", async () => {
     const checks = createAutoscalerHealthChecks({ graceMs: 0 });
-    expect(checks).toHaveLength(7);
+    expect(checks).toHaveLength(8);
     for (const check of checks) {
       const result = await check.check();
       expect([check.name, result.status]).toEqual([check.name, "pass"]);
@@ -105,7 +112,7 @@ describe("autoscaler health", () => {
     const result = await run("autoscaler_signals");
     expect(result.status).toBe("fail");
     expect(result.message).toBe(
-      "No load signal can be read, so 1 autoscaler holds its fleet as it is",
+      "No load signal can be read, so 1 autoscaler enforces only capacity bounds",
     );
   });
 
@@ -121,7 +128,7 @@ describe("autoscaler health", () => {
   test("one signal failing among others warns and names it", async () => {
     const autoscaler = scaler({
       signals: [
-        { name: "cpu", read: () => ({ score: 0.5 }) },
+        { name: "cpu", read: () => ({ observedAt: Date.now(), score: 0.5 }) },
         {
           name: "queue",
           read: () => {
@@ -143,9 +150,11 @@ describe("autoscaler health", () => {
     };
     const autoscaler = scaler({
       actuator,
-      signals: [{ name: "cpu", read: () => ({ score: 2 }) }],
+      signals: [
+        { name: "cpu", read: () => ({ observedAt: Date.now(), score: 2 }) },
+      ],
     });
-    await autoscaler.step();
+    await expect(autoscaler.step()).rejects.toThrow("reconcile");
     const result = await run("autoscaler_actuator");
     expect(result.status).toBe("fail");
     expect(result.message).toBe(
@@ -156,7 +165,9 @@ describe("autoscaler health", () => {
   test("at its maximum with load over target warns", async () => {
     const autoscaler = scaler({
       actuator: fleet(ready(4)).actuator,
-      signals: [{ name: "cpu", read: () => ({ score: 1.5 }) }],
+      signals: [
+        { name: "cpu", read: () => ({ observedAt: Date.now(), score: 1.5 }) },
+      ],
     });
     expect((await autoscaler.evaluate()).reason).toBe("at max instances (4)");
     const result = await run("autoscaler_capacity");
@@ -186,9 +197,11 @@ describe("autoscaler health", () => {
     };
     const autoscaler = scaler({
       actuator,
-      signals: [{ name: "cpu", read: () => ({ score: 0.1 }) }],
+      signals: [
+        { name: "cpu", read: () => ({ observedAt: Date.now(), score: 0.1 }) },
+      ],
     });
-    await autoscaler.step();
+    await expect(autoscaler.step()).rejects.toThrow("reconcile");
     const result = await run("autoscaler_actuator");
     expect(result.status).toBe("fail");
     expect(result.message).toContain("the key or token is refused");
@@ -203,7 +216,8 @@ describe("autoscaler health", () => {
     actuator.list = () => {
       lists += 1;
       return new Promise<Instance[]>((resolve) => {
-        releaseList = () => resolve(list() as Instance[]);
+        releaseList = () =>
+          resolve(list(new AbortController().signal) as Instance[]);
       });
     };
     const autoscaler = scaler({ actuator, intervalMs: 10 });

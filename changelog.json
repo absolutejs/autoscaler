@@ -5,6 +5,33 @@
 		{
 			"changes": [
 				{
+					"kind": "breaking",
+					"migration": {
+						"instruction": "Configure fleetId, store and maxSignalAgeMs, timestamp readings and replace saved plans. Include accepted pending instances in list(). See README for recovery.",
+						"manual": true
+					},
+					"summary": "Require fresh observations, shared fleet revisions and reviewed reconciliation for uncertain capacity changes",
+					"symbols": [
+						"createAutoscaler",
+						"ratioSignal",
+						"createPolicy",
+						"SignalReading",
+						"Signal",
+						"Actuator",
+						"Decision",
+						"AutoscalerOptions",
+						"AutoscalerMetrics",
+						"Autoscaler",
+						"AutoscalerHealthCheckName"
+					]
+				}
+			],
+			"date": "2026-12-21",
+			"version": "0.4.0"
+		},
+		{
+			"changes": [
+				{
 					"detail": "When every signal failed to read, the combined score was 0, which is below the scale-down threshold, so the autoscaler removed instances exactly when it couldn't see load (a metrics backend outage shrank the fleet). It now holds with the reason `no signal could be read; holding`; the `min` and `max` bounds are still enforced. Separately, the `start()` loop no longer begins a step while the previous one is still running, so a slow `spawn` or `list` can't make two steps scale from the same count.",
 					"kind": "fixed",
 					"summary": "Unreadable signals hold the fleet instead of scaling it down, and loop steps no longer overlap"
