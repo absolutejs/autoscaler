@@ -6,6 +6,7 @@ import {
   createAutoscaler,
   createMemoryFleetStore,
   ratioSignal,
+  AutoscalerOperationDeclinedError,
   AutoscalerReviewRequiredError,
   StaleAutoscalerDecisionError,
   type AutoscalerOptions,
@@ -337,4 +338,93 @@ test("ratio target changes invalidate a plan even if pressure still exceeds thre
   await expect(
     make(20).applyDecision(await make(10).evaluate()),
   ).rejects.toThrow();
+});
+test("a declined spawn leaves nothing outstanding and starts no cooldown", async () => {
+  const { build, options, calls } = setup();
+  const spawn = options.actuator.spawn;
+  let refuse = true;
+  options.actuator.spawn = (context) => {
+    if (refuse) throw new AutoscalerOperationDeclinedError("at the limit");
+    return spawn(context);
+  };
+  const kinds: string[] = [];
+  const scaler = build({
+    audit: {
+      append: (event) => {
+        kinds.push(event.kind);
+      },
+    },
+  });
+  await expect(scaler.step()).rejects.toThrow("at the limit");
+  const state = await scaler.state();
+  expect(state.pending).toBeUndefined();
+  expect(state.lastUp).toBeUndefined();
+  expect(kinds).toEqual(["autoscaler.declined"]);
+  refuse = false;
+  expect((await scaler.step()).action).toBe("scale-up");
+  expect(calls).toEqual(["spawn"]);
+});
+test("a decline after a confirmed spawn keeps that spawn's cooldown", async () => {
+  const { build, options, members } = setup();
+  const spawn = options.actuator.spawn;
+  options.policy.scaleUp = { threshold: 1, step: 2 };
+  options.actuator.spawn = (context) => {
+    if (members.length > 2) throw new AutoscalerOperationDeclinedError("full");
+    return spawn(context);
+  };
+  const scaler = build();
+  await expect(scaler.step()).rejects.toThrow("full");
+  expect(members).toHaveLength(3);
+  expect((await scaler.state()).lastUp).toBe(100);
+  expect((await scaler.evaluate()).reason).toBe("scale-up cooldown");
+});
+test("only spawn and drain can be declined, and a lock keeps its cause", async () => {
+  const { build, options } = setup();
+  options.actuator.terminate = () => {
+    throw new AutoscalerOperationDeclinedError("still in use");
+  };
+  const scaler = build({ signals: [sample(0)] });
+  const error = await scaler.step().catch((e: unknown) => e);
+  expect(error).toBeInstanceOf(AutoscalerReviewRequiredError);
+  expect((error as Error).cause).toHaveProperty("message", "still in use");
+  expect((await scaler.state()).pending?.phase).toBe("terminate");
+});
+test("a host chooses the victims, and a changed choice makes a plan stale", async () => {
+  const { build, members } = setup();
+  let idle = ["old"];
+  const scaler = build({
+    signals: [sample(0)],
+    selectVictims: (candidates, count) =>
+      candidates
+        .filter((m) => idle.includes(m.id))
+        .slice(0, count)
+        .map((m) => m.id),
+  });
+  const plan = await scaler.evaluate();
+  expect(plan.victims).toEqual(["old"]);
+  idle = [];
+  const none = await scaler.evaluate();
+  expect(none.action).toBe("hold");
+  expect(none.desiredCount).toBe(2);
+  expect(none.reason).toContain("no instance can be removed");
+  await expect(scaler.applyDecision(plan)).rejects.toBeInstanceOf(
+    StaleAutoscalerDecisionError,
+  );
+  idle = ["old"];
+  await scaler.step();
+  expect(members.map((m) => m.id)).toEqual(["new"]);
+  for (const bad of [["ghost"], ["old", "new"]])
+    await expect(
+      build({
+        signals: [sample(0)],
+        policy: {
+          min: 0,
+          max: 5,
+          scaleUp: { threshold: 1 },
+          scaleDown: { threshold: 0.4 },
+        },
+        store: createMemoryFleetStore(),
+        selectVictims: () => bad,
+      }).evaluate(),
+    ).rejects.toThrow("invalid victim selection");
 });
