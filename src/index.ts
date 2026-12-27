@@ -253,7 +253,17 @@ export type AutoscalerOptions = {
   signals: Signal[];
   actuator: Actuator;
   combine?: CombineStrategy;
-  /** Change this when the meaning of signals or custom combination changes. */
+  /**
+   * Chooses what a scale-down removes, from the active members. Return at most
+   * `count` of their IDs, or none to hold. Runs again when a saved decision is
+   * applied, and a different answer makes that decision stale. Default: newest
+   * first, breaking ties by ID.
+   */
+  selectVictims?: (
+    candidates: Member[],
+    count: number,
+  ) => Maybe<readonly string[]>;
+  /** Change this when the meaning of signals, victim selection or custom combination changes. */
   policyVersion?: string;
   audit?: AutoscalerAuditLike;
   actor?: string;
@@ -296,11 +306,29 @@ export type Autoscaler = {
   reconcile: (review: Reconciliation) => Promise<FleetState>;
 };
 export class AutoscalerReviewRequiredError extends Error {
-  constructor(readonly operation: FleetOperation) {
+  /** `cause` is the failure that left the operation outstanding, when this
+   *  process saw it. */
+  constructor(
+    readonly operation: FleetOperation,
+    options?: ErrorOptions,
+  ) {
     super(
       "autoscaler: reconcile the outstanding fleet operation before writing",
+      options,
     );
     this.name = "AutoscalerReviewRequiredError";
+  }
+}
+/**
+ * Thrown by an actuator's `spawn` or `drain` when the call certainly had no
+ * effect, such as a provider refusing the request. Nothing is outstanding, so
+ * no review is needed. Never throw it for a timeout, a lost connection or any
+ * other unknown outcome.
+ */
+export class AutoscalerOperationDeclinedError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "AutoscalerOperationDeclinedError";
   }
 }
 export class StaleAutoscalerDecisionError extends Error {
@@ -418,6 +446,8 @@ export const createAutoscaler = (options: AutoscalerOptions): Autoscaler => {
     !duration(readTimeoutMs) ||
     !duration(actuatorTimeoutMs) ||
     typeof clock !== "function" ||
+    (options.selectVictims !== undefined &&
+      typeof options.selectVictims !== "function") ||
     !Array.isArray(options.signals) ||
     ![
       actuator?.list,
@@ -472,6 +502,7 @@ export const createAutoscaler = (options: AutoscalerOptions): Autoscaler => {
     readTimeoutMs,
     actuatorTimeoutMs,
     typeof combine === "function" ? "custom" : combine,
+    ...(options.selectVictims ? ["custom-victims"] : []),
     signals.map((s) => [s.name, s.weight, s.target]),
   ]);
   const now = () => {
@@ -587,6 +618,26 @@ export const createAutoscaler = (options: AutoscalerOptions): Autoscaler => {
     );
     return results;
   };
+  const chooseVictims = async (candidates: Member[], count: number) => {
+    const select = options.selectVictims;
+    if (!select)
+      return candidates
+        .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
+        .slice(0, count)
+        .map((i) => i.id);
+    const ids = new Set(candidates.map((i) => i.id));
+    const chosen = await bounded(readTimeoutMs, async () =>
+      select(structuredClone(candidates), count),
+    );
+    if (
+      !Array.isArray(chosen) ||
+      chosen.length > count ||
+      new Set(chosen).size !== chosen.length ||
+      chosen.some((id) => !ids.has(id))
+    )
+      throw new Error("autoscaler: invalid victim selection");
+    return [...chosen];
+  };
   const evaluate = async (): Promise<Decision> => {
     const initial = await state();
     if (initial.pending)
@@ -690,14 +741,18 @@ export const createAutoscaler = (options: AutoscalerOptions): Autoscaler => {
       oldestPendingSince: oldest("pending"),
       signalsRead: usable.length,
     });
-    const victims =
-      action === "scale-down"
-        ? members
-            .filter(active)
-            .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
-            .slice(0, currentCount - desiredCount)
-            .map((i) => i.id)
-        : [];
+    let victims: string[] = [];
+    if (action === "scale-down") {
+      victims = await chooseVictims(
+        members.filter(active),
+        currentCount - desiredCount,
+      );
+      desiredCount = currentCount - victims.length;
+      if (!victims.length) {
+        action = "hold";
+        reason += "; no instance can be removed";
+      }
+    }
     return {
       action,
       at,
@@ -872,9 +927,33 @@ export const createAutoscaler = (options: AutoscalerOptions): Autoscaler => {
             ? { lastUp: completedAt }
             : { lastDown: completedAt }),
         });
-      } catch {
+      } catch (cause) {
+        if (
+          cause instanceof AutoscalerOperationDeclinedError &&
+          (operation.phase === "spawn" || operation.phase === "drain")
+        ) {
+          // Earlier changes in this step were each confirmed, so the fleet is
+          // known. Only they start a cooldown.
+          const changed = operation.completed.length > 0;
+          row = await save(row, {
+            pending: undefined,
+            ...(!changed
+              ? {}
+              : action === "scale-up"
+                ? { lastUp: now() }
+                : { lastDown: now() }),
+          });
+          await audit("declined", {
+            ...summary,
+            operationId: id,
+            phase: operation.phase,
+            completed: operation.completed.length,
+          });
+          throw cause;
+        }
         const error = new AutoscalerReviewRequiredError(
           structuredClone(operation),
+          { cause },
         );
         trackOutstanding(fleetId, true);
         if (operation.phase === "confirm")

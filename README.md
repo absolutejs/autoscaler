@@ -52,7 +52,7 @@ export function controller(
 
 Use `step()` for immediate decisions or `start()` for a loop (30 seconds by default). `stop()` prevents new scheduled work and lets claimed operations finish. To approve separately, persist the complete `await scaler.evaluate()` in trusted storage. Call `await scaler.applyDecision(plan, { maxAgeMs: 10000 })` on a controller for the same fleet. Age cannot exceed maxSignalAgeMs. Approval and authorization belong to the host.
 
-Apply reads fresh evidence and rejects a different action, target, victim list, member identity/state/creation time, revision or policy. Replan on StaleAutoscalerDecisionError. A hold also advances the revision. Scale-down selects newest active members first, breaking ties by ID.
+Apply reads fresh evidence and rejects a different action, target, victim list, member identity/state/creation time, revision or policy. Replan on StaleAutoscalerDecisionError. A hold also advances the revision. Scale-down selects newest active members first, breaking ties by ID. Pass `selectVictims(candidates, count)` to choose them yourself, such as only idle instances. Returning fewer removes fewer, and none holds. It runs again on apply, so an instance that became busy makes a saved plan stale.
 
 **Include accepted pending capacity in every list.** Merge provider listings with durable accepted requests by stable ID until visible. Pending and ready count toward capacity. Draining and terminated do not. Return the accepted instance from spawn. Drain must complete before termination. The controller verifies active IDs after each change and stops on disagreement.
 
@@ -60,7 +60,9 @@ Apply reads fresh evidence and rejects a different action, target, victim list, 
 
 Use a dedicated autocommit connection to a persistent SQLite file on one machine. Across hosts implement FleetStore with strongly consistent reads and an atomic, committed compareAndSet. Start missing rows at revision zero. Reject revision conflicts and never reset revisions. Use createMemoryFleetStore() only for explicit single-process ephemeral use.
 
-A durable intent precedes each mutation. Pass the fleet, operation ID and revision from the mutation context to provider fencing or deduplication where possible. Each phase has a separate revision. On AutoscalerReviewRequiredError, inspect `await scaler.state()` for pending phase, victim, acknowledged IDs and revision. A pending row may still have an active writer. Time alone never releases it.
+A durable intent precedes each mutation. Pass the fleet, operation ID and revision from the mutation context to provider fencing or deduplication where possible. Each phase has a separate revision. On AutoscalerReviewRequiredError, inspect `await scaler.state()` for pending phase, victim, acknowledged IDs and revision. A pending row may still have an active writer. Time alone never releases it. The error's `cause` is the failure that left it outstanding.
+
+When `spawn` or `drain` certainly had no effect, such as a provider refusing the request, throw `AutoscalerOperationDeclinedError` from the actuator. Nothing stays outstanding, and the next evaluation may try again. Use it only for a definite answer, never for a timeout or a lost connection.
 
 1. Fence or stop the old writer, including any in-flight requests. Independently verify outcomes and settle outstanding provider work. Check authoritative state after any database error.
 2. Have an authorized reviewer record the observed instances, reason, revision and operation ID. Never automate confirmation from a timeout.
