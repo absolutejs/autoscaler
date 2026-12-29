@@ -6,6 +6,16 @@
 			"changes": [
 				{
 					"kind": "added",
+					"summary": "Ship offline autoscaler diagnostics through the ./diagnostics export for Doctor 0.147.0 and later."
+				}
+			],
+			"date": "2026-12-29",
+			"version": "0.5.1"
+		},
+		{
+			"changes": [
+				{
+					"kind": "added",
 					"summary": "An actuator can say a spawn or drain was refused and nothing changed, so the fleet is not locked for review",
 					"symbols": [
 						"AutoscalerOperationDeclinedError"
