@@ -1,6 +1,6 @@
 {
   "name": "@absolutejs/autoscaler",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Horizontal-scaling policy used by the hosted AbsoluteJS.ai platform and available to any Bun control plane. Evaluates pluggable signals against declarative scaling policy and drives a caller-supplied actuator.",
   "repository": {
     "type": "git",
@@ -37,7 +37,8 @@
       "types": "./dist/sqlite.d.ts",
       "import": "./dist/sqlite.js",
       "default": "./dist/sqlite.js"
-    }
+    },
+    "./diagnostics": "./diagnostics.mjs"
   },
   "publishConfig": {
     "access": "public"
@@ -49,7 +50,8 @@
     "dist",
     "manifest.json",
     "manifest.mjs",
-    "manifest.d.mts"
+    "manifest.d.mts",
+    "diagnostics.mjs"
   ],
   "scripts": {
     "build": "rm -rf dist && bun build src/index.ts src/health.ts src/sqlite.ts --outdir dist --sourcemap --target=bun && tsc --project tsconfig.build.json",
@@ -76,7 +78,9 @@
     "typescript": "5.9.3"
   },
   "absolutejs": {
-    "manifestContract": 2
+    "manifestContract": 2,
+    "doctorContract": 1,
+    "doctorHostChecks": true
   },
   "peerDependencies": {
     "@absolutejs/health": ">=0.6.0 <0.8.0"
